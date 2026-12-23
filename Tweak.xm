@@ -37,8 +37,8 @@
 // 重写 hitTest，实现除了面板和按钮之外的区域点击穿透
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hitView = [super hitTest:point withEvent:event];
-    if (hitView == self) {
-        return nil; // 点在空白区域，事件穿透到下层 App
+    if (hitView == self || hitView == self.rootViewController.view) {
+        return nil; // 空白区域穿透到游戏，只有控制面板接收触摸
     }
     return hitView;
 }
@@ -145,7 +145,25 @@
     CGSize screenSize = [UIScreen mainScreen].bounds.size;
     
     // 1. 初始化穿透 Window
-    self.overlayWindow = [[FloatingOverlayWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    UIWindowScene *activeScene = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                scene.activationState == UISceneActivationStateForegroundActive) {
+                activeScene = (UIWindowScene *)scene;
+                break;
+            }
+        }
+    }
+
+    if (activeScene) {
+        self.overlayWindow = [[FloatingOverlayWindow alloc] initWithWindowScene:activeScene];
+        self.overlayWindow.frame = activeScene.coordinateSpace.bounds;
+    } else {
+        self.overlayWindow = [[FloatingOverlayWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    }
+    self.overlayWindow.rootViewController = [[UIViewController alloc] init];
+    self.overlayWindow.rootViewController.view.backgroundColor = [UIColor clearColor];
     self.overlayWindow.windowLevel = UIWindowLevelAlert + 2;
     self.overlayWindow.hidden = NO;
     self.overlayWindow.backgroundColor = [UIColor clearColor];
@@ -492,30 +510,32 @@
 
 @end
 
-typedef void (*MSHookMessageEx_t)(Class _class, SEL message, IMP hook, IMP *old);
-static MSHookMessageEx_t MSHookMessageEx_p = NULL;
-
-typedef void (*UIWindow_makeKeyAndVisible_t)(id self, SEL _cmd);
-static UIWindow_makeKeyAndVisible_t UIWindow_makeKeyAndVisible_p = NULL;
-
-static void makeKeyAndVisible(id self, SEL _cmd) {
-	UIWindow_makeKeyAndVisible_p(self, _cmd);
-
+static void AutoClickerScheduleSetup(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        // 稍微延迟一下，确保宿主应用主界面渲染完毕
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
             [[AutoClickerManager sharedInstance] setupUI];
         });
     });
 }
 
 __attribute__((constructor))
-static void tweakConstructor() {
-    MSHookMessageEx_p = (MSHookMessageEx_t)dlsym(RTLD_DEFAULT, "MSHookMessageEx");
-    if (!MSHookMessageEx_p) {
-        return;
-    }
+static void tweakConstructor(void) {
+    // Do not depend on MSHookMessageEx/ElleKit being exported by the host.
+    // Feather can load the dylib without that symbol, which previously
+    // caused the constructor to return before the overlay was initialized.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *notification) {
+            AutoClickerScheduleSetup();
+        }];
 
-	MSHookMessageEx_p(UIWindow.class, @selector(makeKeyAndVisible), (IMP)makeKeyAndVisible, (IMP *)&UIWindow_makeKeyAndVisible_p);
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+            AutoClickerScheduleSetup();
+        }
+    });
 }
