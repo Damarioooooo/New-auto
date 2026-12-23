@@ -23,23 +23,33 @@ jobs:
 
       - name: Fetch ZSFakeTouch backend
         run: |
+          set -euo pipefail
           git clone --depth 1 https://github.com/DYY-Studio/ZSFakeTouch.git ZSFakeTouch
           test -f ZSFakeTouch/ZSFakeTouchDome/ZSFakeTouch/ZSFakeTouch.m
           test -f ZSFakeTouch/ZSFakeTouchDome/ZSFakeTouch/addition/IOHIDEvent+KIF.m
 
-      - name: Install ldid without blocking on unrelated Homebrew links
+      - name: Download and extract the ldid bottle (no Homebrew install/link)
         shell: bash
         run: |
           set -euo pipefail
-          brew install ldid || true
-          LDID_PREFIX="$(brew --prefix ldid)"
-          test -x "$LDID_PREFIX/bin/ldid"
-          echo "$LDID_PREFIX/bin" >> "$GITHUB_PATH"
+          brew fetch --force --bottle ldid
+          BOTTLE="$(brew --cache --force-bottle ldid)"
+          test -f "$BOTTLE"
+          TMP_DIR="$RUNNER_TEMP/ldid-extract"
+          BIN_DIR="$RUNNER_TEMP/ldid-bin"
+          mkdir -p "$TMP_DIR" "$BIN_DIR"
+          tar -xzf "$BOTTLE" -C "$TMP_DIR"
+          LDID_PATH="$(find "$TMP_DIR" -type f -path '*/bin/ldid' -print -quit)"
+          test -n "$LDID_PATH"
+          install -m 755 "$LDID_PATH" "$BIN_DIR/ldid"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$BIN_DIR/ldid" -h >/dev/null 2>&1 || true
 
       - name: Verify iOS build environment
         env:
-          THEOS: ${{ runner.temp }}/theos
+          THEOS: ${{ github.workspace }}/theos
         run: |
+          set -euo pipefail
           test -x "$THEOS/bin/dm.pl"
           xcrun --sdk iphoneos --show-sdk-path
           command -v clang
