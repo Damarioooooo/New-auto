@@ -7,30 +7,54 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Theos
+
+      - name: Install build dependencies
         run: |
-          git clone --depth 1 --recurse-submodules https://github.com/theos/theos.git "$GITHUB_WORKSPACE/theos"
-          git -C "$GITHUB_WORKSPACE/theos" submodule update --init --recursive
-          echo "THEOS=$GITHUB_WORKSPACE/theos" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y bash curl git make perl python3 dpkg-dev fakeroot xz-utils
+
+      - name: Install Theos and iOS toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export THEOS="$RUNNER_TEMP/theos"
+          export ARCH="$(uname -m)"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+          git clone --depth 1 --recurse-submodules https://github.com/theos/theos.git "$THEOS"
+          git -C "$THEOS" submodule update --init --recursive
+
+          curl -fL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-$ARCH.tar.xz" \
+            | tar -xJf - -C "$THEOS/toolchain/"
+
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+          "$THEOS/bin/install-sdk" iPhoneOS16.5
+
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
+
       - name: Fetch ZSFakeTouch backend
         run: |
           git clone --depth 1 https://github.com/DYY-Studio/ZSFakeTouch.git ZSFakeTouch
           test -f ZSFakeTouch/ZSFakeTouchDome/ZSFakeTouch/ZSFakeTouch.m
           test -f ZSFakeTouch/ZSFakeTouchDome/ZSFakeTouch/addition/IOHIDEvent+KIF.m
-      - name: Install toolchain
+
+      - name: Verify iOS build environment
+        env:
+          THEOS: ${{ runner.temp }}/theos
         run: |
-          brew install ldid
-          echo "$GITHUB_WORKSPACE/theos/bin" >> "$GITHUB_PATH"
-      - name: Verify packaging helper
-        run: |
-          test -f "$THEOS/bin/dm.pl"
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+          test -d "$THEOS/sdks/iPhoneOS16.5.sdk"
+          command -v ldid
+
       - name: Build package
         env:
-          THEOS: ${{ github.workspace }}/theos
+          THEOS: ${{ runner.temp }}/theos
         run: make package FINALPACKAGE=1
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
